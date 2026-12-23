@@ -105,3 +105,9 @@ These are my custom themes:
 
 ### Bindings
 TODO ...
+
+## clangd + CUDA
+
+`clangd/config.yaml` translates CMake's nvcc commands to clang flags (CUDA 13 toolkit vs clang 18).
+Install with: `mkdir -p ~/.config/clangd && ln -sf ~/.config/nvim/clangd/config.yaml ~/.config/clangd/config.yaml`.
+Projects need `CMAKE_EXPORT_COMPILE_COMMANDS=ON` and `CMAKE_CUDA_USE_RESPONSE_FILE_FOR_INCLUDES=OFF`.

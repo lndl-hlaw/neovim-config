@@ -66,7 +66,7 @@ vim.pack.add({
 	{ src = "https://github.com/catppuccin/nvim" },			-- Colorscheme
 	{ src = "https://github.com/stevearc/oil.nvim" },
 	{ src = "https://github.com/neovim/nvim-lspconfig" },
-	{ src = "https://github.com/nvim-treesitter/nvim-treesitter" },
+	{ src = "https://github.com/nvim-treesitter/nvim-treesitter",          version = "main" },
 	{ src = "https://github.com/nvim-lua/plenary.nvim" },      -- Some async library for neovim lua.
 	{ src = "https://github.com/MunifTanjim/nui.nvim" },       -- This is an UI tool for nvim, higly customizable, may be used by another exts.
 	{ src = "https://github.com/nvim-tree/nvim-web-devicons" }, -- This is a pack of icons for file explorers, trees, etc.
@@ -92,16 +92,15 @@ vim.pack.add({
 })
 
 require "oil".setup()
-require "nvim-treesitter.configs".setup({
-	ensure_installed = { "python", "cpp", "rust", "haskell", "cuda", "lua" },
-	highlight = {
-      enable = true,
-      disable = { "latex", "tex" },
-    },
-	sync_install = false,
-	auto_install = false,
-	ignore_install = {},
-	modules = {}
+-- nvim-treesitter (main branch): parsers are installed explicitly and
+-- highlighting is started per filetype (needs `tree-sitter` CLI + C compiler).
+local ts_parsers = { "python", "cpp", "rust", "haskell", "cuda", "lua", "markdown", "markdown_inline", "html" }
+require "nvim-treesitter".install(ts_parsers)
+vim.api.nvim_create_autocmd("FileType", {
+	pattern = { "python", "cpp", "rust", "haskell", "cuda", "lua", "markdown", "html" },
+	callback = function(args)
+		pcall(vim.treesitter.start, args.buf)
+	end,
 })
 
 require "bufferline".setup{}
@@ -187,6 +186,23 @@ vim.keymap.set('n', '<leader>e', ':Oil<CR>')
 
 local lsps = { "lua_ls", "clangd", "pyright", "hls", "rust_analyzer", "glsl_analyzer" }
 vim.lsp.enable(lsps)
+
+-- clangd (C++ / CUDA). Finds <root>/build/compile_commands.json on its own (CMake exports it).
+-- CUDA specifics (nvcc -> clang flag translation, CUDA 13 shims) live in
+-- ~/.config/nvim/clangd/config.yaml, symlinked to ~/.config/clangd/config.yaml.
+vim.lsp.config("clangd", {
+	cmd = {
+		"clangd",
+		"--background-index",
+		"--query-driver=/usr/bin/*,/usr/local/cuda/bin/nvcc",
+		"--header-insertion=iwyu",
+		"--completion-style=detailed",
+		"--clang-tidy=false",
+	},
+	filetypes = { "c", "cpp", "objc", "objcpp", "cuda", "proto" },
+	root_markers = { "compile_commands.json", ".clangd", "CMakeLists.txt", ".git" },
+	capabilities = require("cmp_nvim_lsp").default_capabilities(),
+})
 for _, lsp in ipairs(lsps) do
 	vim.lsp.config(lsp, {
 		settings = {
@@ -198,6 +214,50 @@ for _, lsp in ipairs(lsps) do
 		}
 	})
 end
+
+-- glsl_analyzer sends JSON `null` for optional completion fields (labelDetails,
+-- documentation, ...) and string `kind`s ("variable") instead of numbers.
+-- `null` decodes to vim.NIL (truthy), which crashes nvim-cmp while typing
+-- ("entry.lua:332: attempt to index vim.NIL"). Sanitize the responses.
+local function strip_nil(v)
+	if v == vim.NIL then return nil end
+	if type(v) == "table" then
+		for k, x in pairs(v) do v[k] = strip_nil(x) end
+	end
+	return v
+end
+
+local function fix_completion_item(item)
+	if type(item.kind) == "string" then
+		local name = item.kind:sub(1, 1):upper() .. item.kind:sub(2)
+		item.kind = vim.lsp.protocol.CompletionItemKind[name]
+		if type(item.kind) ~= "number" then item.kind = nil end
+	end
+	return item
+end
+
+vim.lsp.config("glsl_analyzer", {
+	on_init = function(client)
+		local request = client.request
+		client.request = function(self, method, params, handler, bufnr)
+			if handler and (method == "textDocument/completion" or method == "completionItem/resolve") then
+				local orig_handler = handler
+				handler = function(err, result, ctx, cfg)
+					result = strip_nil(result)
+					if type(result) == "table" then
+						if method == "completionItem/resolve" then
+							fix_completion_item(result)
+						else
+							for _, item in ipairs(result.items or result) do fix_completion_item(item) end
+						end
+					end
+					return orig_handler(err, result, ctx, cfg)
+				end
+			end
+			return request(self, method, params, handler, bufnr)
+		end
+	end,
+})
 
 -- BEGIN OMNISHARP
 local pid = vim.fn.getpid()
